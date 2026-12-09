@@ -4,11 +4,17 @@ import { api, setCode } from './api.js';
 import { $, $$, formatTime, escapeHtml, person, toast, download, loader } from './util.js';
 import { renderUpload } from './upload.js';
 
-const LS = { code: 'ektmr.code', me: 'ektmr.me', track: 'ektmr.track' };
+const LS = { code: 'ektmr.code', me: 'ektmr.me', track: 'ektmr.track', seen: 'ektmr.seen' };
 const ls = {
   get: k => { try { return localStorage.getItem(k); } catch { return null; } },
   set: (k, v) => { try { v == null ? localStorage.removeItem(k) : localStorage.setItem(k, v); } catch {} },
 };
+
+const NEW_DAYS = 7;
+const seen = new Set((() => { try { return JSON.parse(ls.get(LS.seen) || '[]'); } catch { return []; } })());
+const markSeen = id => { if (seen.has(id)) return; seen.add(id); ls.set(LS.seen, JSON.stringify([...seen].slice(-500))); };
+const isNew = t => !seen.has(t.id) && t.created_at && Date.now() - new Date(t.created_at).getTime() < NEW_DAYS * 864e5;
+const ICON_CHECK = '<svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>';
 
 const ICON_BUBBLE = '<svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a8 8 0 0 1-11.6 7.1L4 20.5l1.4-4.9A8 8 0 1 1 21 12z"/></svg>';
 const ICON_PLAY = '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M7 4.5v15l13-7.5z"/></svg>';
@@ -127,6 +133,7 @@ function renderShell() {
       <kbd>⌘/Ctrl ↵</kbd><span>Salvar nota e continuar</span>
       <kbd>Esc</kbd><span>Fechar a nota</span>
     </div><div style="text-align:right;margin-top:16px"><button class="btn small" onclick="this.closest('dialog').close()">Fechar</button></div></dialog>
+    <dialog id="delDialog"></dialog>
     <div class="toast" id="toast"></div>`;
   $('#meBtn').onclick = () => { audio.pause(); renderGate(); };
   $('#menuBtn').onclick = e => { e.stopPropagation(); $('#menu').hidden = !$('#menu').hidden; };
@@ -162,7 +169,11 @@ function songGroups() {
     map.get(key).mixes.push(t);
   }
   const groups = [...map.values()];
-  for (const g of groups) g.mixes.sort((x, y) => versionRank(y) - versionRank(x) || String(y.created_at || '').localeCompare(String(x.created_at || '')));
+  for (const g of groups) {
+    g.mixes.sort((x, y) => versionRank(y) - versionRank(x) || String(y.created_at || '').localeCompare(String(x.created_at || '')));
+    g.approved = g.mixes.find(m => m.approved_at) || null;
+    g.fresh = g.mixes.some(isNew);
+  }
   return groups;
 }
 
@@ -182,21 +193,22 @@ function renderTracks() {
     const on = g.mixes.some(m => m.id === state.track?.id);
     const notes = g.mixes.reduce((n, m) => n + (m.note_count || 0), 0);
     const count = `${g.mixes.length} mix${g.mixes.length === 1 ? '' : 'es'}`;
-    const pick = on ? `<select class="track-pick" aria-label="Versão">${g.mixes.map((m, i) => `<option value="${m.id}" ${m.id === state.track?.id ? 'selected' : ''}>${escapeHtml(m.version || 'sem versão')}${i === 0 ? ' · última' : ''}${m.note_count ? ` · ${m.note_count} nota${m.note_count === 1 ? '' : 's'}` : ''}</option>`).join('')}</select>` : '';
+    const pick = on ? `<select class="track-pick" aria-label="Versão">${g.mixes.map((m, i) => `<option value="${m.id}" ${m.id === state.track?.id ? 'selected' : ''}>${m.approved_at ? '✓ ' : ''}${escapeHtml(m.version || 'sem versão')}${i === 0 ? ' · última' : ''}${m.approved_at ? ' · aprovada' : ''}${isNew(m) ? ' · nova' : ''}${m.note_count ? ` · ${m.note_count} nota${m.note_count === 1 ? '' : 's'}` : ''}</option>`).join('')}</select>` : '';
+    const tags = `${g.fresh ? '<span class="tag new">Nova</span>' : ''}${g.approved ? `<span class="tag ok" title="Aprovada: ${escapeHtml(g.approved.version || '')}">${ICON_CHECK}<span class="tag-txt">${escapeHtml(g.approved.version || 'Aprovada')}</span></span>` : ''}`;
     return `
-    <div class="track ${on ? 'on' : ''}" data-id="${g.mixes[0].id}" role="button" tabindex="0">
-      <span class="track-name">${escapeHtml(g.title)}</span>
+    <div class="track ${on ? 'on' : ''} ${g.fresh ? 'fresh' : ''} ${g.approved ? 'approved' : ''}" data-id="${(g.mixes.find(isNew) || g.mixes[0]).id}" role="button" tabindex="0">
+      <span class="track-head"><span class="track-name">${escapeHtml(g.title)}</span>${tags}</span>
       <span class="track-meta"><span>${count}</span>${notes ? `<span class="open">· ${notes} nota${notes === 1 ? '' : 's'}</span>` : ''}</span>
       ${pick}
     </div>`;
   }).join('');
   $$('.track', el).forEach(b => {
-    const go = () => { if (!b.classList.contains('on')) selectTrack(b.dataset.id); };
+    const go = () => { if (!b.classList.contains('on')) { markSeen(b.dataset.id); selectTrack(b.dataset.id); } };
     b.onclick = e => { if (!e.target.closest('select')) go(); };
     b.onkeydown = e => { if ((e.key === 'Enter' || e.key === ' ') && !e.target.closest('select')) { e.preventDefault(); go(); } };
   });
   const sel = $('.track-pick', el);
-  if (sel) sel.onchange = () => selectTrack(sel.value);
+  if (sel) sel.onchange = () => { markSeen(sel.value); selectTrack(sel.value); };
 }
 
 async function selectTrack(id, { keepTime = false } = {}) {
@@ -230,7 +242,8 @@ function renderStage() {
   }
   el.innerHTML = `
     <div class="player">
-      <div class="title-row"><h1>${escapeHtml(t.title)}</h1>${t.version ? `<span class="version">${escapeHtml(t.version)}</span>` : ''}</div>
+      <div class="title-row"><h1>${escapeHtml(t.title)}</h1>${t.version ? `<span class="version">${escapeHtml(t.version)}</span>` : ''}${isNew(t) ? '<span class="tag new" id="newTag">Nova</span>' : ''}</div>
+      <div class="mix-actions" id="mixActions">${mixActionsHtml(t)}</div>
       <div class="wave" id="wave"><canvas id="canvas"></canvas>${t.peaks ? '' : '<div class="loading-wave">waveform indisponível</div>'}</div>
       <div class="wave-tools"><span>toque para ir · arraste para marcar um trecho</span><button class="btn small" id="zoomBtn">Zoom ${state.zoom}×</button></div>
       <div class="transport">
@@ -274,11 +287,81 @@ function renderStage() {
     audio.currentTime = state.draft.time;
     syncComposer(); draw();
   });
+  bindMixActions();
   attachWave();
   renderNotes();
   syncComposer();
   updateTime();
   requestAnimationFrame(draw);
+}
+
+// ---------- aprovar / excluir ----------
+
+function mixActionsHtml(t) {
+  const approve = t.approved_at
+    ? `<button class="btn small approved" id="approveBtn" title="Tocar para desfazer">${ICON_CHECK}Aprovada${t.approved_by ? ` por ${escapeHtml(t.approved_by)}` : ''}</button>`
+    : `<button class="btn small" id="approveBtn">${ICON_CHECK}Aprovar esta versão</button>`;
+  return `${approve}<button class="btn small ghost danger" id="deleteBtn">Excluir</button>`;
+}
+
+function bindMixActions() {
+  const box = $('#mixActions');
+  if (!box) return;
+  box.innerHTML = mixActionsHtml(state.track);
+  $('#approveBtn').onclick = toggleApprove;
+  $('#deleteBtn').onclick = openDelete;
+}
+
+async function toggleApprove() {
+  const t = state.track;
+  if (!t) return;
+  const on = !t.approved_at;
+  if (!on && !confirm(`Tirar a aprovação de ${t.title}${t.version ? ` · ${t.version}` : ''}?`)) return;
+  const btn = $('#approveBtn'); btn.disabled = true;
+  try {
+    await api.approve(t.id, person(state.me).name, on);
+    const key = String(t.title || '').trim().toLowerCase();
+    const by = on ? person(state.me).name : null, at = on ? new Date().toISOString() : null;
+    for (const m of state.tracks) {
+      if (m.id === t.id) Object.assign(m, { approved_at: at, approved_by: by });
+      else if (on && String(m.title || '').trim().toLowerCase() === key) Object.assign(m, { approved_at: null, approved_by: null });
+    }
+    Object.assign(t, { approved_at: at, approved_by: by });
+    bindMixActions(); renderTracks();
+    toast(on ? `${t.version || t.title} aprovada.` : 'Aprovação desfeita.');
+  } catch (e) { btn.disabled = false; toast(`Erro: ${e.message}`); }
+}
+
+function openDelete() {
+  const t = state.track;
+  if (!t) return;
+  const g = songGroups().find(g => g.mixes.some(m => m.id === t.id));
+  const many = g && g.mixes.length > 1;
+  const dlg = $('#delDialog');
+  dlg.innerHTML = `<h2>Excluir</h2>
+    <p class="dlg-text">${many ? `${escapeHtml(t.title)} tem ${g.mixes.length} versões. O que você quer excluir?` : `Excluir ${escapeHtml(t.title)}${t.version ? ` · ${escapeHtml(t.version)}` : ''}?`} Some da lista para todo mundo, com as notas.</p>
+    <div class="dlg-actions">
+      <button class="btn danger-fill" data-del="mix">${many ? `Só a ${escapeHtml(t.version || 'esta versão')}` : 'Excluir'}</button>
+      ${many ? `<button class="btn danger-fill" data-del="song">A música inteira (${g.mixes.length} versões)</button>` : ''}
+      <button class="btn ghost" data-del="cancel">Cancelar</button>
+    </div>`;
+  $$('[data-del]', dlg).forEach(b => b.onclick = async () => {
+    const what = b.dataset.del;
+    if (what === 'cancel') return dlg.close();
+    $$('button', dlg).forEach(x => x.disabled = true);
+    try {
+      if (what === 'song') await api.archiveSong(t.id);
+      else await api.updateTrack(t.id, { archived: true });
+      dlg.close();
+      audio.pause();
+      const next = what === 'mix' && many ? g.mixes.find(m => m.id !== t.id)?.id : null;
+      state.track = null;
+      ls.set(LS.track, next);
+      await loadTracks();
+      toast(what === 'song' ? `${t.title} excluída.` : `${t.version || t.title} excluída.`);
+    } catch (e) { $$('button', dlg).forEach(x => x.disabled = false); toast(`Erro: ${e.message}`); }
+  });
+  dlg.showModal();
 }
 
 // ---------- tocar / pausar / nota ----------
@@ -660,6 +743,7 @@ requestAnimationFrame(tick);
 
 audio.addEventListener('loadedmetadata', () => { updateTime(); draw(); });
 audio.addEventListener('play', () => {
+  if (state.track && !seen.has(state.track.id)) { markSeen(state.track.id); renderTracks(); $('#newTag')?.remove(); }
   // Se tocou de novo sem escrever nada, a nota pendente some.
   if (state.draft && !$('#noteText')?.value.trim() && !state.range) { state.draft = null; syncComposer(); }
   updateTime();

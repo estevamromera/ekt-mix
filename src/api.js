@@ -27,6 +27,8 @@ export const api = {
   addReply: (note, author, body) => rpc('mixreview_add_reply', { p_note: note, p_author: author, p_body: body }),
   deleteReply: id => rpc('mixreview_delete_reply', { p_id: id }),
   updateTrack: (id, { title = null, version = null, archived = null }) => rpc('mixreview_update_track', { p_id: id, p_title: title, p_version: version, p_archived: archived }),
+  approve: (id, author, approved) => rpc('mixreview_approve', { p_id: id, p_author: author, p_approved: approved }),
+  archiveSong: id => rpc('mixreview_archive_song', { p_id: id }),
   addTrack: (t) => rpc('mixreview_add_track', { p_title: t.title, p_version: t.version, p_audio_path: t.path, p_source_file: t.sourceFile, p_duration: t.duration, p_peaks: t.peaks }),
   exportAll: () => rpc('mixreview_export'),
   async upload(path, blob, onProgress) {
